@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# board-tts status | stop | say <voice> <text>
+set -euo pipefail
+case "${1:-status}" in
+  status) curl -sf http://127.0.0.1:8880/health >/dev/null && echo "Kokoro is running" || echo "Kokoro is not running" ;;
+  stop) pid="$(lsof -tiTCP:8880 -sTCP:LISTEN || true)"; [[ -n "$pid" ]] && kill $pid && echo "Kokoro stopped" || echo "Kokoro was not running" ;;
+  say)
+    out="$(mktemp -t boardroom).wav"
+    curl -sfG http://127.0.0.1:8880/speak --data-urlencode "voice=$2" --data-urlencode "text=${*:3}" -o "$out"
+    afplay "$out"; rm -f "$out" ;;
+  *) echo "usage: board-tts status | stop | say <voice> <text>" >&2; exit 1 ;;
+esac

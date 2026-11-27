@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Starts a spoken boardroom session in the current project.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+TTS="http://127.0.0.1:8880/health"
+TTS_LOG="$HOME/Library/Logs/boardroom-tts.log"
+
+# Kokoro runs once in the background and is reused by every board session.
+if ! curl -sf "$TTS" >/dev/null 2>&1; then
+  if [[ -f "$ROOT/tts/models/kokoro-v1.0.onnx" ]] && command -v uv >/dev/null; then
+    echo "board: starting Kokoro (log: $TTS_LOG)"
+    nohup uv run --quiet "$ROOT/tts/server.py" >>"$TTS_LOG" 2>&1 &
+    for _ in $(seq 1 30); do curl -sf "$TTS" >/dev/null 2>&1 && break; sleep 1; done
+  fi
+  curl -sf "$TTS" >/dev/null 2>&1 || echo "board: Kokoro is not running, so system voices will be used"
+fi
+
+if [[ -f .claude/board.md ]]; then
+  echo "board: using .claude/board.md"
+else
+  echo "board: no .claude/board.md here, using the default board"
+fi
+echo "board: plan mode is on. Run /voice to talk (hold Space)."
+
+export BOARDROOM=1
+exec claude --permission-mode plan --append-system-prompt "$(cat "$ROOT/facilitator.md")" "$@"

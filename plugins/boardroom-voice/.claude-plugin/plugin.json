@@ -1,0 +1,9 @@
+{
+  "name": "boardroom-voice",
+  "version": "0.1.0",
+  "description": "Speaks boardroom replies in per-speaker voices, announces approval moments, and blocks destructive commands. Inert unless BOARDROOM=1.",
+  "author": {
+    "name": "Mohammed Debashi"
+  },
+  "license": "MIT"
+}

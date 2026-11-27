@@ -1,0 +1,11 @@
+{
+  "name": "boardroom",
+  "owner": { "name": "Mohammed Debashi" },
+  "plugins": [
+    {
+      "name": "boardroom-voice",
+      "source": "./plugins/boardroom-voice",
+      "description": "Voice layer for board sessions started with `board`."
+    }
+  ]
+}
