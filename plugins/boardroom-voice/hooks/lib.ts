@@ -56,3 +56,52 @@ const DESTRUCTIVE: readonly (readonly [RegExp, string])[] = [
 export function destructiveMatch(command: string): string | undefined {
   return DESTRUCTIVE.find(([pattern]) => pattern.test(command))?.[1]
 }
+
+// ---- Hands-free listening: what the board-ears helper reports, and when you've finished.
+
+export type EarsEvent =
+  | { event: 'ready' }
+  | { event: 'tick' }
+  | { event: 'speech_start'; at: number }
+  | { event: 'segment'; text: string; startedAt: number; endedAt: number }
+  | { event: 'error'; message: string }
+
+// The helper writes JSON lines; a piece of output may hold part of a line, or several.
+export function readEvents(buffer: string): { events: EarsEvent[]; rest: string } {
+  const lines = buffer.split('\n')
+  const rest = lines.pop() ?? ''
+  const events: EarsEvent[] = []
+  for (const line of lines) {
+    if (!line.trim().startsWith('{')) continue
+    try {
+      events.push(JSON.parse(line) as EarsEvent)
+    } catch {
+      // Not ours: library noise that slipped onto stdout.
+    }
+  }
+  return { events, rest }
+}
+
+// Only speech that began after your turn opened counts; anything earlier was the board or background.
+export function isYourTurn(startedAt: number, listeningSince: number | undefined): boolean {
+  return listeningSince !== undefined && startedAt >= listeningSince
+}
+
+const FILLER = new Set(['um', 'uh', 'erm', 'er', 'hmm', 'mm', 'ah', 'oh', 'like', 'so', 'and', 'but', 'because', 'or', 'then', 'okay', 'ok', 'yeah', 'well'])
+const TRAILING = /(?:,|\b(?:and|so|but|because|or|um|uh|erm|er|like|then|if|that|which|with|to|the|a|of))\s*[.…]*$/i
+
+export const PAUSE_MS = 600
+export const LONG_PAUSE_MS = 1800
+
+// How long to wait for more speech after a stretch ends: longer when the sentence sounds unfinished.
+export function pauseAfter(heardSoFar: string): number {
+  return TRAILING.test(heardSoFar.trim()) ? LONG_PAUSE_MS : PAUSE_MS
+}
+
+// The prompt to submit, or undefined for a fragment or filler that shouldn't become a turn.
+export function utterance(segments: readonly string[]): string | undefined {
+  const text = segments.join(' ').replace(/\s+/g, ' ').replace(/^\/+/, '').trim()
+  const words = text.toLowerCase().match(/[a-z0-9']+/g) ?? []
+  if (words.length < 2 || words.every(word => FILLER.has(word))) return undefined
+  return text
+}

@@ -1,6 +1,15 @@
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import { destructiveMatch, isKokoroVoice, parseSpoken, type SpokenPart } from './lib'
+import {
+  destructiveMatch,
+  isKokoroVoice,
+  isYourTurn,
+  parseSpoken,
+  pauseAfter,
+  readEvents,
+  utterance,
+  type SpokenPart,
+} from './lib'
 
 const KOKORO = 'http://127.0.0.1:8880'
 const ALERT_VOICE = 'bm_george'
@@ -10,6 +19,17 @@ let isBoard: boolean | undefined
 let isKokoroUp = false
 let lastAlertAt = 0
 let playback = new AbortController()
+
+// Hands-free listening: the mic only counts when Claude isn't working and the board has finished speaking.
+let turnRunning = false
+let isSpeaking = false
+let converse = false
+type EarsStream = ReturnType<EngineInterface['process']['spawn']>
+let ears: EarsStream | undefined
+let isEarsReady = false
+let listeningSince: number | undefined
+let heard: string[] = []
+let endOfSpeech: Timer | undefined
 
 async function boardOn($: EngineInterface): Promise<boolean> {
   isBoard ??= (await $.env.get('BOARDROOM')) === '1'
@@ -51,6 +71,20 @@ async function speakParts($: EngineInterface, parts: SpokenPart[]): Promise<void
   const stop = new AbortController()
   playback = stop
 
+  isSpeaking = true
+  setStatus($)
+  try {
+    await playParts($, parts, stop)
+  } finally {
+    if (playback === stop) {
+      isSpeaking = false
+      if (!stop.signal.aborted) void openListening($)
+      else setStatus($)
+    }
+  }
+}
+
+async function playParts($: EngineInterface, parts: SpokenPart[], stop: AbortController): Promise<void> {
   const clips = parts.map(part =>
     isKokoroUp && part.voice !== undefined && isKokoroVoice(part.voice) ? synthesize($, part) : undefined,
   )
@@ -68,6 +102,115 @@ async function speakParts($: EngineInterface, parts: SpokenPart[]): Promise<void
   }
 }
 
+function setStatus($: EngineInterface): void {
+  const voice = isKokoroUp ? 'Kokoro' : 'system voices'
+  const mode = !converse
+    ? 'push-to-talk (/converse on for hands-free)'
+    : turnRunning
+      ? 'thinking'
+      : isSpeaking
+        ? 'speaking'
+        : listeningSince !== undefined
+          ? '🎙 listening'
+          : 'starting the mic'
+  $.ui.status(`boardroom (${voice}): ${mode}`)
+}
+
+function closeListening(): void {
+  listeningSince = undefined
+  heard = []
+  endOfSpeech?.cancel()
+  endOfSpeech = undefined
+}
+
+// Your turn: a soft tone, a short gap so the tone and the speech tail aren't heard, then listen.
+async function openListening($: EngineInterface): Promise<void> {
+  if (!converse || !isEarsReady || turnRunning || isSpeaking || listeningSince !== undefined) return setStatus($)
+  await $.audio.play({ asset: 'sounds/listen.wav' }).catch(() => undefined)
+  await $.clock.sleep(250)
+  if (!converse || turnRunning || isSpeaking) return setStatus($)
+  listeningSince = Date.now()
+  heard = []
+  setStatus($)
+}
+
+function submitHeard($: EngineInterface): void {
+  const text = utterance(heard)
+  heard = []
+  if (text === undefined || listeningSince === undefined) return
+  closeListening()
+  turnRunning = true
+  setStatus($)
+  void $.prompt.submit({ text, asUser: true }).catch((err: unknown) => {
+    turnRunning = false
+    $.ui.toast(`boardroom: could not submit what you said (${String(err)})`)
+    void openListening($)
+  })
+}
+
+async function startEars($: EngineInterface): Promise<void> {
+  if (ears !== undefined) return
+  const path = await $.env.get('BOARDROOM_EARS')
+  if (!path) {
+    converse = false
+    $.ui.toast('boardroom: hands-free listening is not built (run install.sh); using push-to-talk')
+    return setStatus($)
+  }
+  const stream = $.process.spawn({ argv: [path] })
+  ears = stream
+  isEarsReady = false
+  void readEars($, stream)
+}
+
+// The read loop leaves at the helper's next line (it ticks every second), which kills the process.
+function stopEars(): void {
+  ears = undefined
+  isEarsReady = false
+  closeListening()
+}
+
+async function readEars($: EngineInterface, stream: EarsStream): Promise<void> {
+  let buffer = ''
+  try {
+    for await (const chunk of stream) {
+      if (ears !== stream) return
+      if (chunk.stream === 'stderr') {
+        $.ui.log(chunk.text, { to: 'debug' })
+        continue
+      }
+      const read = readEvents(buffer + chunk.text)
+      buffer = read.rest
+      for (const event of read.events) {
+        if (event.event === 'ready') {
+          isEarsReady = true
+          void openListening($)
+        } else if (event.event === 'speech_start') {
+          if (isYourTurn(event.at, listeningSince)) endOfSpeech?.cancel()
+        } else if (event.event === 'segment') {
+          if (!isYourTurn(event.startedAt, listeningSince)) continue
+          if (event.text !== '') heard.push(event.text)
+          // Rearm even after a wordless stretch (a cough cancels the wait at its speech_start).
+          endOfSpeech?.cancel()
+          if (heard.length > 0) endOfSpeech = $.clock.after(pauseAfter(heard.join(' ')), () => submitHeard($))
+        } else if (event.event === 'error') {
+          $.ui.toast(`boardroom: listening failed (${event.message})`)
+        }
+      }
+    }
+  } catch (err: unknown) {
+    $.ui.toast(`boardroom: listening failed (${String(err)})`)
+  }
+  // Ended on its own (not through /converse off): say so, fall back to push-to-talk.
+  if (ears === stream) {
+    ears = undefined
+    isEarsReady = false
+    converse = false
+    closeListening()
+    $.ui.toast('boardroom: listening stopped; using push-to-talk (/converse on to retry)')
+    setStatus($)
+  }
+}
+
 function alert($: EngineInterface, text: string): void {
   lastAlertAt = Date.now()
   void speakParts($, [{ who: 'Facilitator', voice: ALERT_VOICE, text }])
@@ -78,7 +221,15 @@ export const register: Register = on => {
     const started = await next(e)
     if (await boardOn($)) {
       await checkKokoro($)
-      $.ui.status(isKokoroUp ? 'boardroom: voice on (Kokoro)' : 'boardroom: voice on (system)')
+      await $.command.register({
+        name: 'converse',
+        description: 'Boardroom hands-free listening: on, off, or toggle',
+        argumentHint: '[on|off]',
+        immediate: true,
+      })
+      converse = true
+      await startEars($)
+      setStatus($)
     }
     return started
   })
@@ -88,9 +239,37 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined && (await boardOn($))) {
+      turnRunning = true
+      closeListening()
+      setStatus($)
+    }
+    return next(e)
+  })
+
+  on('command.run', { command: 'converse' }, async ($, e) => {
+    const arg = e.args.trim().toLowerCase()
+    converse = arg === 'on' ? true : arg === 'off' ? false : !converse
+    if (converse) {
+      await startEars($)
+      void openListening($)
+    } else {
+      stopEars()
+    }
+    setStatus($)
+    return { text: converse ? 'Hands-free listening on.' : 'Hands-free listening off. /voice push-to-talk still works.' }
+  })
+
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
-    if (e.agentId !== undefined || e.isAborted || !(await boardOn($))) return result
+    if (e.agentId !== undefined || !(await boardOn($))) return result
+    turnRunning = false
+    // Esc: nothing to say, so it's your turn straight away.
+    if (e.isAborted) {
+      void openListening($)
+      return result
+    }
 
     const parts = parseSpoken(e.answer)
     void speakParts(

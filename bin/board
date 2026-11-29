@@ -21,7 +21,13 @@ if [[ -f .claude/board.md ]]; then
 else
   echo "board: no .claude/board.md here, using the default board"
 fi
-echo "board: plan mode is on. Run /voice to talk (hold Space)."
+EARS="$ROOT/ears/.build/release/board-ears"
+if [[ -x "$EARS" ]]; then
+  echo "board: plan mode is on. Hands-free: speak after the tone; /converse off to mute."
+  export BOARDROOM_EARS="$EARS"
+else
+  echo "board: plan mode is on. Hands-free listening isn't built (run install.sh); use /voice and hold Space."
+fi
 
 export BOARDROOM=1
 exec claude --permission-mode plan --append-system-prompt "$(cat "$ROOT/facilitator.md")" "$@"

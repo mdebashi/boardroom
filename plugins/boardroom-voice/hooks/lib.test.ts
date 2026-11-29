@@ -1,6 +1,17 @@
 import { expect, test } from 'claude-code/testing'
 
-import { destructiveMatch, isKokoroVoice, parseSpoken, speakable } from './lib'
+import {
+  destructiveMatch,
+  isKokoroVoice,
+  isYourTurn,
+  LONG_PAUSE_MS,
+  parseSpoken,
+  PAUSE_MS,
+  pauseAfter,
+  readEvents,
+  speakable,
+  utterance,
+} from './lib'
 
 test('tells Kokoro voices from system voices', () => {
   expect(isKokoroVoice('bm_george')).toBe(true)
@@ -51,4 +62,35 @@ test('allows everyday commands', () => {
   expect(destructiveMatch('git push origin feature/x')).toBeUndefined()
   expect(destructiveMatch('rm apps/web/old.ts')).toBeUndefined()
   expect(destructiveMatch('pnpm test')).toBeUndefined()
+})
+
+test('reads helper events across split output and skips noise', () => {
+  const first = readEvents('E5RT noise{"event":"ready"}\n{"event":"speech_start","at":5}\n{"event":"seg')
+  expect(first.events).toEqual([{ event: 'speech_start', at: 5 }])
+  const second = readEvents(first.rest + 'ment","text":"hi there","startedAt":5,"endedAt":9}\n')
+  expect(second.events).toEqual([{ event: 'segment', text: 'hi there', startedAt: 5, endedAt: 9 }])
+  expect(second.rest).toBe('')
+})
+
+test('only speech that began during your turn counts', () => {
+  expect(isYourTurn(1000, undefined)).toBe(false)
+  expect(isYourTurn(999, 1000)).toBe(false)
+  expect(isYourTurn(1000, 1000)).toBe(true)
+})
+
+test('waits longer when the sentence sounds unfinished', () => {
+  expect(pauseAfter('Let us review the wizard.')).toBe(PAUSE_MS)
+  expect(pauseAfter('I think we should do it and')).toBe(LONG_PAUSE_MS)
+  expect(pauseAfter('so the question is, um')).toBe(LONG_PAUSE_MS)
+  expect(pauseAfter('first the photos,')).toBe(LONG_PAUSE_MS)
+})
+
+test('joins stretches into one prompt and drops fragments and filler', () => {
+  expect(utterance(['I think we should,', 'because users know their sizes.'])).toBe(
+    'I think we should, because users know their sizes.',
+  )
+  expect(utterance(['Um.'])).toBeUndefined()
+  expect(utterance(['Um, so, yeah.'])).toBeUndefined()
+  expect(utterance(['Hello'])).toBeUndefined()
+  expect(utterance(['/clear everything now'])).toBe('clear everything now')
 })

@@ -16,6 +16,12 @@ for file in kokoro-v1.0.onnx voices-v1.0.bin; do
   [[ -f "$MODELS/$file" ]] || curl -sSLf -o "$MODELS/$file" "$RELEASE/$file"
 done
 
+# Hands-free listening helper. The libc++ flags work around stale headers some Command Line Tools installs leave behind.
+SDK="$(xcrun --show-sdk-path)"
+swift build -c release --package-path "$ROOT/ears" --build-system native \
+  -Xcxx -nostdinc++ -Xcxx -isystem -Xcxx "$SDK/usr/include/c++/v1"
+"$ROOT/ears/.build/release/board-ears" --download
+
 claude plugin marketplace add "$ROOT" 2>/dev/null || claude plugin marketplace update boardroom
 claude plugin install boardroom-voice@boardroom
 
